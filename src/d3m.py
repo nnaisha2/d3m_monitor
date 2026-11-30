@@ -1,75 +1,88 @@
-"""D3M: Disagreement-Driven Deterioration Monitoring (Nguyen et al., NeurIPS 2025).
+"""D3M: the alarm.
 
-This file implements the Calibrate and Deploy stages myself.  The only thing it
-needs from the trained model is, for every input x, the Gaussian posterior over
-the class logits that the VBLL head produces:
+The idea: ask the model "how unsure are you about this batch?" and compare the
+answer with how unsure it normally is.  Much more unsure than normal -> alarm.
 
-    q(z | x) = N( mu(x), diag(var(x)) ),   z in R^C.
+From the model D3M only needs, for every dot, its two class scores as a mean
+(mu) and a variance (var).  The variance says how unsure the model is about
+each score.
+    -> see src/model_vbll.py, function logit_dist (VBLLNet.logit_dist)
+Note: the deployed model itself ignores the variance (predict uses only the
+means).  D3M is the one that uses it: the variance is the "wobble" that
+creates the random versions in step 2 below.
 
-Algorithm for ONE batch of m unlabelled inputs (used in both stages):
+How D3M measures "unsure" for ONE batch of m dots (used before and after
+deployment):
 
-  1. Pseudo-labels of the deployed (mean) model:  ybar_i = argmax_c mu_c(x_i).
-     (Official code: argmax of the predictive mean `ll_dist.loc`.)
-  2. For k = 1..K draw logits  z_i^(k) ~ q(z | x_i), independently for every i
-     (official code: `ll_dist.rsample([K])`, one Gaussian per input).
-  3. Temperature-scaled softmax:  p_i^(k) = softmax(z_i^(k) / tau).
-  4. Sample a label from it:      yhat_i^(k) ~ Categorical(p_i^(k)).
-  5. Disagreement rate of draw k: DisRate(k) = (1/m) sum_i 1[yhat_i^(k) != ybar_i].
-  6. Maximum disagreement rate:   phi = max_k DisRate(k).
+  1. The model's guess for each dot: the class with the higher mean score
+     (ybar, the "pseudo-label").
+  2. Make K = 5000 random versions of the scores: mean + random noise, with
+     the noise sized by the variance.  Each dot gets its own noise.
+  3. Turn each version into probabilities (softmax).  First divide the scores
+     by the temperature tau: tau > 1 pushes the probabilities toward 50/50.
+  4. Pick a label from those probabilities (a weighted coin flip).
+  5. For each version k: the share of dots whose picked label differs from the
+     model's guess.  This is the disagreement rate, DisRate(k).
+  6. phi = the LARGEST disagreement rate over the K versions.
 
-Calibrate: repeat 1-6 on T bootstrap batches (size m, with replacement) of a
-held-out ID validation set  ->  Phi = {phi_1, ..., phi_T}.
-Deploy:    compute phi~ on the query batch and raise an alarm if
-           phi~ >= Quantile_{1-alpha}(Phi)      (official code uses >=).
+Near the line the picked label often differs from the guess, so a batch with
+many borderline dots gets a high phi.
 
-Phi depends on m (a max over averages of m terms), so we keep one Phi per m.
+Calibrate (before deployment): do steps 1-6 for T = 1000 random batches of
+  normal dots (from the validation set).  The 1000 phi values are Phi:
+  "how much disagreement is normal".  Smaller batches give larger phi values,
+  so there is a separate Phi for each batch size m.
+Deploy: compute phi~ for the new batch the same way.  Alarm if phi~ >= the
+  threshold, the value that only a fraction alpha of Phi reaches
+  (alpha = 0.1: the 90th percentile of Phi).  The official code uses >=.
 
-Two engines compute the SAME random variable phi:
+Two ways ("engines") to compute phi.  They give the same results:
 
-* engine="literal": steps 1-6 exactly as written (K x m x C Gaussian draws).
-  About 0.4 ms x m per batch for K = 5000 on a 2-core laptop, so one
-  calibration (T = 1000) takes 4 s (m = 10) to 3.5 min (m = 500).  The notebook
-  uses this engine; its Phi is precomputed by precompute_phi.py and stored in
+* literal: steps 1-6 exactly as written above.  One calibration takes 4 s
+  (m = 10) to 3.5 min (m = 500) on a laptop.  The notebook uses this engine;
+  its Phi is computed in advance by precompute_phi.py and stored in
   results/phi_literal/ (see src/phi_store.py).
-* engine="exact" (default here, used by run_spike.py): uses one observation.  Because every logit draw
-  and every sampled label is independent, the indicator 1[yhat_i^(k) != ybar_i]
-  is a coin flip with probability
-        p_i = E_z[ 1 - softmax(z / tau)_{ybar_i} ]       (disagreement prob.)
-  So each DisRate(k) is an average of m independent coin flips with
-  different p_i (a "Poisson-binomial" variable), and the K values DisRate(1..K)
-  are i.i.d.  We (a) compute p_i once per point (numerical integration for
-  two classes, Monte Carlo otherwise), (b) compute
-  the exact distribution of m * DisRate with a short dynamic program, and
-  (c) draw the maximum of K i.i.d. copies with the inverse CDF of the max,
-  P(max <= j) = F(j)^K.  Cost O(m^2) per batch, independent of K.
-  tests/test_d3m.py checks that both engines give the same distribution.
+* exact: a maths shortcut, much faster; used by run_spike.py.
+  Each dot has a fixed chance p_i that its picked label disagrees with the
+  guess (high near the line, about 0 far away).  So instead of flipping
+  5000 x m coins, we compute p_i once per dot and use probability rules to
+  get the same phi directly (disagreement_prob, poisson_binomial_pmf,
+  sample_max_of_K below).  tests/test_d3m.py checks that both engines agree.
 
-Shapes: mu, var [B, m, C] where B is a "batch of batches" (many bootstrap
-rounds processed at once).
+Shapes: mu, var are [B, m, C]: B batches, m dots per batch, C = 2 classes.
+
+The model can't check its own answers, because there are no labels. So D3M asks something it can check:
+
+"If I wobble the model a little, how often does it change its mind?"
+
+Dots where the model is sure: wobbling rarely changes the answer.
+Dots where the model is unsure: wobbling changes the answer a lot.
 """
 import numpy as np
 import torch
 
-# Upper bound on B*K*m*C elements per tensor operation (~80 MB in float32).
+# Memory limit: work in chunks of at most this many numbers (~80 MB).
 _MAX_ELEMS = 20_000_000
-# Monte Carlo draws used to estimate each point's disagreement probability p_i.
+# Random draws used to estimate p_i when there are more than 2 classes.
 P_DRAWS = 2000
 
 
 def softmax_classes_first(z):
-    """Softmax over the FIRST dimension (the classes), written out by hand:
-    p_c = exp(z_c - max_c z) / sum_c' exp(z_c' - max_c z).   Works in place on z.
-    (Classes-first memory layout: about 1.5x faster than torch.softmax over a
-    last dimension of size 2, same result.)"""
+    """Step 3: turn scores into probabilities that add up to 1 (softmax),
+    written out by hand.  The classes are the FIRST dimension of z.
+    Same result as torch.softmax, about 1.5x faster here.  Changes z in place.
+    Formula: p_c = exp(z_c - max z) / sum over c' of exp(z_c' - max z)."""
     z.sub_(z.max(0, keepdim=True).values).exp_()
     return z.div_(z.sum(0, keepdim=True))
 
 
 def sample_labels(probs, gen):
-    """Draw one label per position of `probs` (shape [C, ...], classes FIRST)
-    by inverse-CDF sampling: u ~ Uniform(0,1); the label is the number of
-    cumulative probabilities below u.  Same distribution as
-    torch.distributions.Categorical, but explicit.
+    """Step 4: pick one label per dot at random, using its probabilities
+    (a weighted coin flip).  The classes are the FIRST dimension of probs.
+
+    How: draw a random number u between 0 and 1.  With 2 classes: if u is
+    below P(class 0) the label is 0, otherwise 1.  (Same as
+    torch.distributions.Categorical, but written out.)
     """
     u = torch.rand(probs.shape[1:], generator=gen)
     cdf = probs.cumsum(0)
@@ -77,14 +90,16 @@ def sample_labels(probs, gen):
 
 
 def disagreement_rates(mu, var, K, temperature, gen, sample=True):
-    """Steps 1-5, literally. mu, var: [B, m, C]. Returns DisRate(k): tensor [B, K].
+    """Steps 1-5, done literally, for B batches at once.
+    mu, var: [B, m, C].  Returns DisRate(k) for every batch and version: [B, K].
 
-    sample=False is an ablation: use argmax of the sampled logits instead of
-    sampling a label (the paper's App. C.5 says this collapses with VBLL).
+    sample=False is a test variant (an "ablation"): skip the coin flip and
+    take the class with the higher random score.  The paper (App. C.5) says
+    this makes the disagreement almost vanish with VBLL.
     """
     mu_cf = mu.permute(2, 0, 1).unsqueeze(2)                   # [C, B, 1, m]
     sd_cf = var.sqrt().permute(2, 0, 1).unsqueeze(2)
-    ybar = mu_cf.argmax(0)                                     # step 1: [B, 1, m]
+    ybar = mu_cf.argmax(0)                                     # step 1: [B, 1, m]  for each dot, pick the class with the bigger mean score. This is the deployed model's answer, which D3M calls the pseudo-label.
     C, B, _, m = mu_cf.shape
     z = torch.randn((C, B, K, m), generator=gen)               # step 2: z = mu + sd * eps
     z.mul_(sd_cf).add_(mu_cf)
@@ -99,10 +114,11 @@ def disagreement_rates(mu, var, K, temperature, gen, sample=True):
 
 
 def point_disagreement_literal(mu, var, n_draws, temperature, gen):
-    """Per-point disagreement probability p_i estimated LITERALLY: draw n_draws
-    logit vectors, temperature softmax, sample a label, and count how often it
-    differs from ybar_i.  mu, var: [n, C] -> np.ndarray [n].
-    Used for the background map in the notebook (no quadrature involved)."""
+    """For each dot: its disagreement chance p_i, found by actually trying it.
+    Make n_draws random versions of its scores, flip the coin each time, and
+    count how often the label differs from the model's guess.
+    mu, var: [n, C] -> np.ndarray [n].
+    Used for the blue background map in the notebook."""
     out = []
     chunk = max(1, _MAX_ELEMS // (n_draws * mu.shape[-1]))
     for s in range(0, len(mu), chunk):
@@ -116,15 +132,14 @@ def point_disagreement_literal(mu, var, n_draws, temperature, gen):
 
 
 def disagreement_prob(mu, var, n_draws, temperature, gen, sample=True):
-    """Per-point probability that ONE draw disagrees with ybar.  mu, var: [n, C]
-    -> p: np.ndarray [n].
+    """For each dot: the chance p_i that ONE random version's picked label
+    disagrees with the model's guess.  mu, var: [n, C] -> np.ndarray [n].
 
-        sample=True :  p_i = E_z[ 1 - softmax(z/tau)_{ybar_i} ]
-        sample=False:  p_i = P_z[ argmax z != ybar_i ]       (ablation)
-
-    mean_i p_i is the EXPECTED DisRate(k); D3M's max over K draws sits above it.
-    Two classes: computed by numerical integration (exact, fast).  More classes:
-    Monte Carlo with n_draws logit draws.
+    p_i is high near the line (up to 0.5) and about 0 far away.  The average
+    p_i of a batch is the average DisRate; phi (the largest of K) sits a bit
+    above it.  With 2 classes p_i is computed exactly with a formula
+    (_disagreement_prob_binary); with more classes by trying n_draws times.
+    sample=False: test variant without the coin flip.
     """
     if mu.shape[-1] == 2:
         return _disagreement_prob_binary(mu, var, temperature, sample)
@@ -145,13 +160,18 @@ def disagreement_prob(mu, var, n_draws, temperature, gen, sample=True):
 
 
 def _disagreement_prob_binary(mu, var, temperature, sample):
-    """Two classes.  The logit gap D = z_ybar - z_other is Gaussian:
-        D ~ N(a, b),  a = |mu_1 - mu_0| >= 0,  b = var_0 + var_1
-    (the two logits are independent Gaussians in VBLL's diagonal posterior).
-    One sampled label disagrees with ybar with probability sigmoid(-D / tau),
-    so p_i = E[sigmoid(-D / tau)]: a 1-D Gaussian integral, evaluated with
-    64-point Gauss-Hermite quadrature.  Without label sampling (ablation) the
-    draw disagrees iff D < 0, so p_i = Phi(-a / sqrt(b)).
+    """The exact formula for p_i with 2 classes (used by disagreement_prob).
+
+    Idea: only the GAP D between the guessed class's score and the other
+    score matters.  A big gap means the coin flip almost never disagrees;
+    a gap near 0 means it disagrees about half the time.
+
+    Maths: D is Gaussian, D ~ N(a, b) with a = |mu_1 - mu_0| and
+    b = var_0 + var_1.  One coin flip disagrees with chance sigmoid(-D / tau),
+    so p_i = the average of sigmoid(-D / tau) over D.  That average is
+    computed with 64-point Gauss-Hermite quadrature (a standard, very
+    accurate way to average over a Gaussian).  Without the coin flip (test
+    variant): p_i = P(D < 0) = Phi(-a / sqrt(b)), Phi = the normal CDF.
     """
     from scipy.special import expit
     from scipy.stats import norm
@@ -165,11 +185,13 @@ def _disagreement_prob_binary(mu, var, temperature, sample):
 
 
 def poisson_binomial_pmf(p):
-    """Exact distribution of the number of disagreements S = sum_i Bernoulli(p_i).
+    """The exact chances of getting 0, 1, 2, ..., m disagreements in a batch,
+    when dot i disagrees with chance p_i (called a Poisson-binomial
+    distribution).
 
-    p: [B, m] -> pmf [B, m+1] with pmf[b, j] = P(S = j).  Dynamic programme:
-    add one point at a time; the count either stays (prob 1 - p_i) or goes up
-    by one (prob p_i).
+    How: add one dot at a time.  It either agrees (chance 1 - p_i: the count
+    stays) or disagrees (chance p_i: the count goes up by one).
+    p: [B, m] -> [B, m+1]; entry j = the chance of exactly j disagreements.
     """
     B, m = p.shape
     pmf = np.zeros((B, m + 1))
@@ -183,10 +205,12 @@ def poisson_binomial_pmf(p):
 
 
 def sample_max_of_K(pmf, K, rng):
-    """Draw max_k DisRate(k) for K i.i.d. copies of S/m, one value per row.
+    """Draw phi = the largest of K disagreement rates, without making K draws.
 
-    P(max <= j) = F(j)^K, so with u ~ U(0,1) the max is the smallest j with
-    F(j) >= u^(1/K)  (inverse-CDF sampling of the maximum).
+    Rule: the largest of K independent draws is <= j only if ALL K are <= j,
+    so P(max <= j) = F(j)^K, where F(j) = P(one draw <= j).  Draw a random
+    u between 0 and 1 and take the smallest j with F(j) >= u^(1/K).
+    One value per row of pmf; returns j / m.
     """
     B, m1 = pmf.shape
     cdf = np.cumsum(pmf, axis=1)
@@ -196,13 +220,18 @@ def sample_max_of_K(pmf, K, rng):
 
 
 class D3M:
-    """Calibrate once per batch size m, then test query batches.
+    """The monitor.  Use: calibrate(X_val, m) once per batch size m, then
+    test(X, alpha) on each new batch.
 
-    logit_fn(X: np.ndarray) -> (mu, var) torch tensors [n, C].
-    statistic: "max" (the paper) or "mean" (ablation: E[DisRate], no max over K).
-    sample:    True (the paper: categorical label sampling) or False (ablation:
-               argmax of the sampled logits).
-    engine:    "exact" (fast, same distribution) or "literal" (steps 1-6 as written).
+    logit_fn:    the model's logit_dist (dots -> mean, variance).
+    K:           random versions per batch (5000).
+    temperature: tau (1).
+    T:           number of calibration batches (1000).
+    statistic:   "max" (the paper) or "mean" (test variant: the average
+                 disagreement rate instead of the largest).
+    sample:      True (the paper: coin flip) or False (test variant: no coin flip).
+    engine:      "exact" (fast shortcut) or "literal" (steps 1-6 as written).
+                 Both give the same results.
     """
 
     def __init__(self, logit_fn, K=5000, temperature=1.0, T=1000, seed=0,
@@ -212,22 +241,23 @@ class D3M:
         self.statistic, self.sample, self.engine = statistic, sample, engine
         self.gen = torch.Generator().manual_seed(seed)
         self.rng = np.random.default_rng(seed)
-        self.Phi = {}  # m -> np.ndarray of T calibration values
+        self.Phi = {}  # batch size m -> the T calibration phi values
 
     # ---- building blocks ----------------------------------------------
     def point_probs(self, X):
-        """Disagreement probability p_i of every input in X (np.ndarray [n])."""
+        """The disagreement chance p_i of every dot in X (np.ndarray [n])."""
         mu, var = self.logit_fn(X)
         return disagreement_prob(mu, var, P_DRAWS, self.temperature, self.gen, self.sample)
 
     def _phi_from_p(self, p):
-        """p: [B, m] disagreement probabilities -> phi for each batch [B]."""
+        """Exact engine: from the p_i of each batch to its phi.  p: [B, m] -> [B]."""
         if self.statistic == "mean":
             return p.mean(1)
         return sample_max_of_K(poisson_binomial_pmf(p), self.K, self.rng)
 
     def _phi_literal(self, mu, var):
-        """mu, var: [B, m, C] -> phi [B] by literally sampling (steps 2-6)."""
+        """Literal engine: phi of each batch by doing steps 2-6.
+        mu, var: [B, m, C] -> [B]."""
         B, m, C = mu.shape
         chunk = max(1, _MAX_ELEMS // (self.K * m * C))
         out = []
@@ -241,7 +271,7 @@ class D3M:
     # ---- phi for query batches ------------------------------------------
     @torch.no_grad()
     def score_many(self, Xs):
-        """phi~ for R query batches at once. Xs: np.ndarray [R, m, d] -> [R]."""
+        """phi~ for R new batches at once.  Xs: [R, m, 2] -> [R]."""
         R, m, d = Xs.shape
         flat = Xs.reshape(R * m, d)
         if self.engine == "literal":
@@ -250,16 +280,18 @@ class D3M:
         return self._phi_from_p(self.point_probs(flat).reshape(R, m))
 
     def score(self, X):
-        """phi~ for one query batch X (shape [m, d])."""
+        """phi~ for one new batch X (shape [m, 2])."""
         return float(self.score_many(np.asarray(X)[None])[0])
 
     # ---- Calibrate ------------------------------------------------------
     @torch.no_grad()
     def calibrate(self, X_val, m):
-        """Bootstrap T batches of size m from the ID validation set -> Phi[m].
+        """Calibrate: build Phi for batch size m.
 
-        Per-point quantities of the validation set are computed once; a
-        bootstrap batch just picks rows (exactly equivalent, much faster).
+        Pick T random batches of m dots from the validation set (a dot may be
+        picked more than once: "bootstrap") and compute phi for each.
+        Speed trick: the model's output for each validation dot is computed
+        once; each batch then just picks rows from it (same result).
         """
         idx = self.rng.integers(0, len(X_val), size=(self.T, m))   # [T, m]
         if self.engine == "literal":
@@ -274,19 +306,26 @@ class D3M:
 
     # ---- Deploy ---------------------------------------------------------
     def threshold(self, m, alpha):
+        """The alarm line: the value that only a fraction alpha of Phi reaches
+        (alpha = 0.1 -> the 90th percentile of Phi)."""
         return float(np.quantile(self.Phi[m], 1.0 - alpha))
 
     def p_value(self, phi, m, rng=None):
-        """Randomised p-value of phi~ against Phi[m] (our proposed fix, NOT the paper).
+        """The tie-break fix: proposed by this project, NOT in the paper.
 
-        phi only takes values j/m, so many calibration rounds share the exact
-        threshold value; the official rule 'phi >= quantile' then fires more
-        often than alpha.  Breaking ties at random,
-            p = (#{Phi > phi} + U * (#{Phi == phi} + 1)) / (T + 1),  U ~ U(0,1),
-        gives P(p <= alpha) = alpha when phi~ is exchangeable with Phi.
-        Alarm if p <= alpha.  Works on a scalar or an array of phi values.
-        rng: optional np.random.Generator for U (the notebook passes one seeded
-        by the batch seed, so the same batch always gives the same decision).
+        Problem: phi can only be j/m (0, 0.01, 0.02, ... for m = 100), so many
+        calibration values sit EXACTLY on the threshold.  The official rule
+        (phi~ >= threshold) counts every such tie as an alarm, so it alarms
+        more often than alpha.
+
+        Fix: count how many Phi values are above phi~ and how many tie with
+        it, and break the ties at random:
+            p = (#{Phi > phi~} + U * (#{Phi == phi~} + 1)) / (T + 1),
+            U = a random number between 0 and 1.
+        Alarm if p <= alpha.  On normal data this alarms on a fraction alpha
+        of batches, as intended.  Works on one phi or an array of them.
+        rng: optional random generator for U.  The notebook seeds it with the
+        batch seed, so the same batch always gets the same decision.
         """
         Phi = self.Phi[m]
         phi = np.asarray(phi, dtype=float)
@@ -296,7 +335,8 @@ class D3M:
         return ((gt + u * (eq + 1)) / (len(Phi) + 1)).reshape(phi.shape)
 
     def test(self, X, alpha):
-        """Returns (phi~, threshold, alarm). Requires calibrate(X_val, len(X))."""
+        """Deploy: the official D3M decision for one new batch X.
+        Returns (phi~, threshold, alarm).  Call calibrate(X_val, len(X)) first."""
         m = len(X)
         if m not in self.Phi:
             raise KeyError(f"calibrate for m={m} first")

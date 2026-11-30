@@ -1,13 +1,24 @@
-"""Feasibility experiments E1-E7 (called from run_spike.py and the notebook).
+"""The experiments E1-E7 (run by run_spike.py; parts are also used by the notebook).
 
-Every experiment takes a `Setup` (one trained model = one seed) and returns
-plain dicts/lists of numbers, so results can be saved as JSON and plotted.
+Each experiment uses one Setup (one trained model, i.e. one seed) and returns
+plain numbers, so the results can be saved and plotted.
 
-Detection rates are "fraction of R independent query batches that raised an
-alarm".  Under a harmful shift that fraction is the true positive rate (TPR);
-under no shift or a harmless shift it is the false positive rate (FPR).
-Whether a condition is harmful is decided by its MEASURED population accuracy
-(drop of more than HARM_DROP below the ID accuracy), not by its name.
+The key number is the ALARM RATE: out of R new batches, the fraction that
+raised an alarm.
+  * On a harmful shift we WANT alarms: the alarm rate is the detection rate
+    (TPR, true positive rate).  Higher is better.
+  * With no shift or a harmless shift we do NOT want alarms: the alarm rate is
+    the false alarm rate (FPR, false positive rate).  Lower is better.
+A shift counts as harmful if the model's true accuracy drops by more than
+HARM_DROP (5 points).  This is measured, not assumed from the shift's name.
+
+  E1: how the model's uncertainty behaves on each shift (no alarms yet)
+  E2: false alarms with no shift, for every batch size m and level alpha
+  E3: alarm rate vs shift strength s
+  E4: alarm rate vs batch size m
+  E5: how D3M's settings (K, tau, ...) change the results
+  E6: how long each step takes (is a live demo possible?)
+  E7: a 60-day story: one batch per day while the data slowly shifts
 """
 import io
 import time
@@ -20,25 +31,27 @@ from . import baselines, data
 from .d3m import D3M
 from .model_vbll import train_vbll
 
-M_GRID = (10, 25, 50, 100, 250, 500)
-STRENGTHS = (0.25, 0.5, 0.75, 1.0)
-ALPHAS = (0.01, 0.05, 0.1, 0.2)
+M_GRID = (10, 25, 50, 100, 250, 500)   # batch sizes m that are tried
+STRENGTHS = (0.25, 0.5, 0.75, 1.0)     # shift strengths s that are tried
+ALPHAS = (0.01, 0.05, 0.1, 0.2)        # alarm levels alpha that are tried
 D3M_DEFAULTS = dict(K=5000, T=1000, temperature=1.0)   # paper: K=5000, |Phi|=1000, tau=1 (UCI)
-HARM_DROP = 0.05       # accuracy drop (absolute) that counts as deterioration
-POP_N = 20000          # points used to measure the population accuracy of a condition
+HARM_DROP = 0.05       # an accuracy drop of more than 5 points counts as harmful
+POP_N = 20000          # dots used to measure the true accuracy under a shift
 
 
 @dataclass
 class Setup:
+    """Everything about one trained model (one seed)."""
     seed: int
     model: object
-    train_secs: float
-    X_val: np.ndarray        # held-out ID inputs (D3M calibration, KS/BBSD reference)
+    train_secs: float        # how long training took
+    X_val: np.ndarray        # validation dots (D3M calibration, KS/BBSD reference)
     P_val: np.ndarray        # model probabilities on X_val (BBSD reference)
-    id_acc: float            # expected accuracy on ID data
+    id_acc: float            # true accuracy on normal (unshifted) data
 
 
 def build_setup(seed, **model_kw):
+    """Make the data for this seed, train the model, measure its normal accuracy."""
     torch.manual_seed(seed)
     X_tr, y_tr, X_val, _ = data.make_splits(seed)
     model, secs = train_vbll(X_tr, y_tr, seed, **model_kw)
@@ -48,25 +61,30 @@ def build_setup(seed, **model_kw):
 
 
 def make_monitor(setup, **kw):
+    """A D3M monitor for this model (paper settings unless overridden in kw)."""
     return D3M(setup.model.logit_dist, **{"seed": setup.seed, **D3M_DEFAULTS, **kw})
 
 
 def population_accuracy(setup, kind, s):
-    """Expected accuracy of the deployed model under shift (kind, s)."""
+    """The model's true accuracy under shift (kind, s), measured on 20000 dots."""
     rng = np.random.default_rng(setup.seed + 20_000)
     X = data.apply_shift(data.sample_id(POP_N, rng), kind, s)
     return data.expected_accuracy(X, setup.model.predict(X))
 
 
 def draw_batches(kind, s, m, R, rng):
-    """R query batches: inputs [R, m, 2] and sampled true labels [R, m]."""
+    """R new batches of m dots, moved by shift (kind, s), plus their true labels.
+    Returns dots [R, m, 2] and labels [R, m]."""
     Xs = np.stack([data.apply_shift(data.sample_id(m, rng), kind, s) for _ in range(R)])
     ys = np.stack([data.sample_labels(X, rng) for X in Xs])
     return Xs, ys
 
 
 def detect(setup, mon, Xs, ys, alpha, baselines_too=True):
-    """Alarm rates of every detector on the batches Xs (mon must be calibrated)."""
+    """Run every detector on the batches and return each one's alarm rate.
+    mon must be calibrated first.  Keys: d3m (official rule), d3m_tiefix
+    (tie-break fix), ks, bbsd, oracle; also phi_mean (average phi~) and
+    threshold (D3M's alarm line)."""
     m = Xs.shape[1]
     phis = mon.score_many(Xs)
     thr = mon.threshold(m, alpha)
@@ -86,11 +104,12 @@ def detect(setup, mon, Xs, ys, alpha, baselines_too=True):
 
 # --------------------------------------------------------------------- E1
 def e1_sanity(setup, temperature=1.0):
-    """ID accuracy and how the VBLL posterior behaves on each shift (s = 1).
+    """E1: before any alarms, look at the model itself on each shift (s = 1).
 
-    For each condition: mean |logit gap| (how far from the model's boundary),
-    mean posterior std of the gap (epistemic + learned noise), and the mean
-    disagreement probability with and without categorical label sampling.
+    For each shift: the true accuracy; how far the dots are from the model's
+    line (mean |logit gap|); how unsure the model is about that gap (mean
+    posterior std); and the average disagreement chance p_i, with and without
+    the coin flip.
     """
     from .d3m import disagreement_prob
     out = {"id_acc": setup.id_acc, "train_secs": setup.train_secs, "conditions": {}}
@@ -111,8 +130,10 @@ def e1_sanity(setup, temperature=1.0):
 
 # --------------------------------------------------------------------- E2
 def e2_no_shift(setup, mon, R=500):
-    """FPR on fresh ID batches for every m and alpha.  Also how much of Phi
-    sits exactly ON the threshold (ties: phi only takes values j/m)."""
+    """E2: false alarms with NO shift, for every batch size m and level alpha.
+    Compares the official rule (>=), the strict rule (>) and the tie-break
+    fix, and measures how much of Phi sits at or above the threshold
+    (ties, because phi can only be j/m)."""
     rng = np.random.default_rng(setup.seed + 2)
     out = {}
     for m in M_GRID:
@@ -137,7 +158,8 @@ def e2_no_shift(setup, mon, R=500):
 
 # --------------------------------------------------------------------- E3
 def e3_shift_strength(setup, mon, m=100, alpha=0.1, R=200):
-    """Alarm rates vs shift strength for every shift kind (fixed m, alpha)."""
+    """E3: every detector's alarm rate vs shift strength s, for every shift
+    (m = 100, alpha = 0.1)."""
     rng = np.random.default_rng(setup.seed + 3)
     if m not in mon.Phi:
         mon.calibrate(setup.X_val, m)
@@ -154,7 +176,7 @@ def e3_shift_strength(setup, mon, m=100, alpha=0.1, R=200):
 
 # --------------------------------------------------------------------- E4
 def e4_batch_size(setup, mon, s=0.75, alpha=0.1, R=200):
-    """Alarm rates vs batch size m for a fixed shift strength."""
+    """E4: every detector's alarm rate vs batch size m, for every shift (s = 0.75)."""
     rng = np.random.default_rng(setup.seed + 4)
     out = {}
     for m in M_GRID:
@@ -179,14 +201,18 @@ def _e5_batches(setup, m, s, R):
 
 
 def _e5_rates(setup, mon, batches, m, alpha):
+    """Calibrate this monitor, then get its D3M alarm rates on the batches."""
     mon.calibrate(setup.X_val, m)
     return {k: detect(setup, mon, Xs, ys, alpha, baselines_too=False)
             for k, (Xs, ys) in batches.items()}
 
 
 def e5_sensitivity(setup, m=100, s=0.75, alpha=0.1, R=200):
-    """D3M alarm rates when K, tau, the statistic, or label sampling change;
-    and how stable the threshold is for different T."""
+    """E5: change one D3M setting at a time and watch the alarm rates:
+    K (number of random versions), tau (temperature), "mean instead of max",
+    "no coin flip", and T (number of calibration batches: does the threshold
+    wobble?).  The same batches are used for every setting, so differences
+    come from the setting only."""
     batches = _e5_batches(setup, m, s, R)
     out = {"K": {}, "temperature": {}, "variant": {}, "T": {}}
     for K in (1, 10, 100, 1000, 5000, 50000):
@@ -212,8 +238,10 @@ def e5_sensitivity(setup, m=100, s=0.75, alpha=0.1, R=200):
 
 
 def e5_reg_factor(base, factors=(1.0, 100.0, 1000.0), m=100, s=0.75, alpha=0.1, R=200):
-    """Retrain with a different VBLL regularization factor (KL weight x n).
-    `base` is the default setup (factor 100), reused instead of retrained."""
+    """E5 extra: retrain the model with a different VBLL regularization
+    factor (how strongly the last layer is pulled toward its prior;
+    KL weight x n).  `base` is the default model (factor 100), reused
+    instead of retrained."""
     out = {}
     for f in factors:
         st = base if f == 100.0 else build_setup(base.seed, reg_factor=f)
@@ -225,7 +253,7 @@ def e5_reg_factor(base, factors=(1.0, 100.0, 1000.0), m=100, s=0.75, alpha=0.1, 
 
 # --------------------------------------------------------------------- E6
 def e6_timing(setup, panel_fn=None):
-    """Wall-clock cost of the pieces of one live-demo interaction."""
+    """E6: how long each step of one live-demo interaction takes."""
     out = {"train_secs": setup.train_secs, "calibrate_secs": {}}
     mon = make_monitor(setup)
     for m in M_GRID:
@@ -258,6 +286,7 @@ def e6_timing(setup, panel_fn=None):
 
 
 # --------------------------------------------------------------------- E7
+# The two 60-day stories: (shift, day it starts) for the first and second change.
 TIMELINES = {
     "A: easier cases, then borderline cases": (("harmless_easier", 20), ("harmful_boundary", 40)),
     "B: within-support drift, then extrapolation": (("harmless_support", 20), ("harmful_extrapolation", 40)),
@@ -265,8 +294,8 @@ TIMELINES = {
 
 
 def timeline_schedule(name, days=60):
-    """(kind, s) for every day: no shift until the first change, then each
-    shift ramps from s = 1/20 to s = 1 over 20 days."""
+    """The shift (kind, s) for each of the 60 days: no change until the first
+    shift starts, then each shift grows from s = 1/20 to s = 1 over 20 days."""
     (k1, d1), (k2, d2) = TIMELINES[name]
     sched = []
     for d in range(days):
@@ -280,9 +309,10 @@ def timeline_schedule(name, days=60):
 
 
 def e7_timeline(setup, mon, name, m=100, alpha=0.1):
-    """One batch of m points per day.  Returns per-day accuracy and alarms,
-    plus false alarms (days without deterioration) and detection delay
-    (days from deterioration onset to the first alarm)."""
+    """E7: one batch of m dots per day for 60 days.
+    Returns, per day, the true accuracy and which detectors alarmed.  And per
+    detector: false alarms (alarms on days when the model was fine) and delay
+    (days from when the model got worse until the first alarm)."""
     if m not in mon.Phi:
         mon.calibrate(setup.X_val, m)
     rng = np.random.default_rng(setup.seed + 7)
@@ -312,8 +342,8 @@ def e7_timeline(setup, mon, name, m=100, alpha=0.1):
 
 # --------------------------------------------------------------------- live Panel B
 def batch_size_sweep(setup, mon, kinds, s, alpha=0.1, R=100, m_grid=M_GRID, seed=0):
-    """Panel B in the notebook: alarm rates vs m for a few shift kinds.
-    Returns a dict in the same format as e4 (plus '_id_acc') for plots.fig_rates."""
+    """Notebook Panel B: alarm rates vs batch size m for a few shifts.
+    Same output format as E4 (plus '_id_acc'), so the same plot function works."""
     rng = np.random.default_rng(seed)
     out = {"_id_acc": setup.id_acc}
     for m in m_grid:
@@ -329,8 +359,8 @@ def batch_size_sweep(setup, mon, kinds, s, alpha=0.1, R=100, m_grid=M_GRID, seed
 
 
 def load_or_build_setup(seed, ckpt_path=None):
-    """Notebook start-up: load the trained model saved by run_spike.py if it
-    exists (instant), otherwise train it (~15-60 s on a laptop CPU)."""
+    """Notebook start-up: load the model saved by run_spike.py if it exists
+    (instant), otherwise train it (15-60 s on a laptop)."""
     import os
     from .model_vbll import VBLLNet
     if ckpt_path is None or not os.path.exists(ckpt_path):

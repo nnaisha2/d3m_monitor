@@ -1,10 +1,16 @@
-"""Run all feasibility experiments (E1-E7), time them, save JSON + figures.
+"""Run all experiments (E1-E7) for 5 seeds, time them, and save the results.
 
-    python run_spike.py            # full run: 5 seeds (~see FEASIBILITY_REPORT.md)
-    python run_spike.py --quick    # smoke test: 2 seeds, few repetitions
+    python run_spike.py            # full run: 5 seeds, about 22 min
+    python run_spike.py --quick    # quick check: 2 seeds, fewer batches
+                                   #   (overwrites results/)
+    python run_spike.py --replot   # only redraw the figures from saved results
 
-Outputs: results/spike_results.json, results/figures/*.png,
-         results/checkpoints/model_seed0.pt (used by the notebook; git-ignored).
+For each seed: train a model, build a D3M monitor, run E1-E7 (E6 only for
+seed 0).  Then draw the figures that average over seeds.
+
+Saves: results/spike_results.json (all numbers), results/figures/*.png,
+       results/checkpoints/model_seed0.pt (the trained model; the notebook
+       loads it; not in git).
 """
 import argparse
 import json
@@ -27,6 +33,7 @@ FIG = os.path.join(RES, "figures")
 
 
 def jsonable(o):
+    """Turn numpy numbers into plain Python numbers so they can be saved as JSON."""
     if isinstance(o, dict):
         return {str(k): jsonable(v) for k, v in o.items()}
     if isinstance(o, (list, tuple)):
@@ -37,6 +44,7 @@ def jsonable(o):
 
 
 def save(fig, name):
+    """Save a figure to results/figures/ and close it."""
     fig.savefig(os.path.join(FIG, name), dpi=130)
     plt.close(fig)
     print(f"  saved figures/{name}", flush=True)
@@ -113,7 +121,7 @@ def main():
 
 
 def aggregated_figures(P):
-    """Figures that average over seeds (E2-E5)."""
+    """Draw the figures that average over all seeds (E2-E5)."""
     save(plots.fig_e2([r["e2"] for r in P], E.M_GRID, E.ALPHAS), "e2_fpr_no_shift.png")
     e3 = [{**r["e3"], "_id_acc": r["_id_acc"]} for r in P]
     kinds = data.SHIFT_KINDS[1:]
