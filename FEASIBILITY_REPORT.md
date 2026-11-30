@@ -316,3 +316,88 @@ All answers come from the stored 5-seed results. The settings are m = 100, α = 
 - **α = 0.1** throughout, as in the paper's benchmarks. E2 also covers 0.01, 0.05 and 0.2.
 - **"Harmful"** is defined as a population accuracy drop of more than 5 points, measured from the known labelling rule.
 - **Not run:** concept shift, multi-class problems, real data, larger models, and any GPU runs.
+
+---
+
+## Update: presentation setup
+
+*Added for the talk on 7 December. The sections above are unchanged.*
+
+### What changed
+
+1. **The notebook now uses the paper's literal algorithm for everything shown live.**
+   - Φ (the ID reference set) is precomputed with the literal engine by `precompute_phi.py` and stored in `results/phi_literal/`.
+   - The query score φ̃ and the background map p(x) are computed live with the literal engine.
+   - The exact engine is still there: as a "fast equivalent" checkbox in the notebook (off by default), and in `run_spike.py` for the big experiment grid.
+2. **The literal engine is about 1.5× faster than before**, with the same steps in the same order. The class dimension now comes first in memory, which makes the two-class softmax cheaper.
+3. **The notebook view is simpler.** The main view has shift, s, m, α and the tie rule, and a one-line plain-language status. Advanced (collapsed) has K, τ, the batch seed and the exact engine. There are five presenter buttons and a fallback cell.
+4. **New checks:** `compare_engines.py`, `tests/test_stored_phi.py` and `PAPER_CHECKS.md`.
+
+### Literal vs exact engine (`results/engine_comparison.md`)
+
+Model seed 0, K = 5000, τ = 1, T = 1000. The ID FPR is at α = 0.1, measured on the same 300 fresh ID batches for both engines. The "CDF gap" is the largest difference between the two cumulative distributions of Φ. In brackets is the gap between two exact calibrations with different seeds, i.e. pure sampling noise.
+
+| m | mean Φ lit / exact | threshold (0.9-quantile) lit / exact | 0.95-quantile lit / exact | CDF gap lit vs exact (exact vs exact) | ID FPR official ≥, lit / exact | ID FPR tie-break, lit / exact |
+|---|---|---|---|---|---|---|
+| 10 | 0.781 / 0.781 | 0.900 / 0.900 | 0.900 / 0.900 | 0.020 (0.028) | 0.12 / 0.14 | 0.09 / 0.13 |
+| 25 | 0.583 / 0.584 | 0.640 / 0.640 | 0.640 / 0.640 | 0.028 (0.015) | 0.18 / 0.16 | 0.13 / 0.07 |
+| 50 | 0.481 / 0.482 | 0.520 / 0.520 | 0.520 / 0.520 | 0.027 (0.055) | 0.20 / 0.18 | 0.13 / 0.13 |
+| 100 | 0.412 / 0.412 | 0.440 / 0.440 | 0.440 / 0.440 | 0.016 (0.023) | 0.15 / 0.15 | 0.14 / 0.14 |
+| 250 | 0.350 / 0.350 | 0.364 / 0.364 | 0.372 / 0.368 | 0.027 (0.036) | 0.24 / 0.22 | 0.17 / 0.19 |
+| 500 | 0.320 / 0.320 | 0.330 / 0.330 | 0.334 / 0.334 | 0.022 (0.027) | 0.20 / 0.23 | 0.16 / 0.19 |
+
+Advanced grid at m = 100: the thresholds are identical (K = 10, τ = 1: 0.350; K = 10, τ = 10: 0.580; K = 5000, τ = 10: 0.670), and the means differ by at most 0.003.
+
+Reading the table:
+1. The threshold, which is what decides an alarm, is **identical at every m**.
+2. The CDF gaps (0.016–0.028) are as small as the gap between two exact runs (0.015–0.055), so the two engines differ only by sampling noise.
+3. The ID FPRs differ by at most 0.06 on 300 batches. The sampling sd of one such rate is about 0.02, and of a difference between two rates about 0.03, so this is noise too.
+4. `tests/test_stored_phi.py` repeats this check for every stored (K, τ, m), with fixed tolerances.
+
+**Summary.** Literal and exact compute the same random variable; the exact engine is a faster way of rolling the same dice.
+**Key terms:** literal engine, exact engine, CDF gap, sampling noise.
+
+### Timings (Intel i5-7200U, 2 threads)
+
+| Step | Time |
+|---|---|
+| `precompute_phi.py`, main grid (K = 5000, τ = 1, six m, T = 1000) | **441 s** (m = 10: 4.8 s, 25: 12.3 s, 50: 21.0 s, 100: 42.7 s, 250: 113 s, 500: 247 s) |
+| `precompute_phi.py`, full default grid (adds K ∈ {10, 5000} × τ ∈ {1, 10} at every m) | **829 s (13.8 min)** |
+| One literal query score φ̃, K = 5000 | **0.05 s at m = 100, 0.25 s at m = 500** |
+| One main-view interaction (sample batch, literal φ̃, KS, BBSD, true accuracy, redraw) | **0.4–0.7 s**; about 3 s the first time a new τ is drawn (the literal p(x) map is computed once per τ) |
+| Panel B, literal engine, R = 30 batches per point (6 m × 2 conditions) | about 30 s (R = 50: 53–58 s) |
+| Panel C, 60 days | 7 s |
+| Whole notebook, top to bottom | about 1.5 min (81 s) |
+
+All interactions stay far below the 60 s limit.
+
+### The live model is a hard case for the bend
+
+The notebook uses one trained model (seed 0). For that model, over 200 batches per condition with the literal engine (`results/cheatsheet_numbers.json`):
+
+| condition (m = 100, α = 0.1) | true acc | D3M | D3M (tie-break) | KS | BBSD |
+|---|---|---|---|---|---|
+| no change | 0.850 | 0.10–0.20 | 0.10–0.19 | 0.08–0.10 | 0.07–0.11 |
+| harmful: borderline, s = 0.5 | 0.772 | 0.99 | 0.99 | 0.98 | 0.99 |
+| harmless: easier, s = 0.5 | 0.996 | 0.00 | 0.00 | 1.00 | 1.00 |
+| harmful: bend, s = 0.75 | 0.709 | **0.07–0.11** | 0.07–0.10 | 1.00 | 0.23 |
+| harmful: bend, s = 1 | 0.615 | **0.10** | 0.09 | 1.00 | 0.34 |
+| harmless by luck, s = 0.75 | 0.850 | **0.18–0.19** | 0.18 | 1.00 | 0.08 |
+| borderline, s = 0.5, τ = 10 | 0.772 | 0.36 | 0.21 | 0.98 | 0.99 |
+
+(The two no-change rows and the two bend rows at s = 0.75 come from different random batches; the ranges show the sampling noise of 200 batches.)
+
+For this model, D3M alarms on the harmful bend **no more often than with no change at all**, and *more often* on the harmless lucky shift. The 5-seed average in Sec. 4.3 (0.34 at s = 0.75, 0.42 at s = 1) hides a range of 0.07–0.76 across seeds, and seed 0 sits at the bottom of it. The talk and the cheat sheet use the seed-0 numbers, because those are what the audience sees.
+
+**Summary.** With the demo model, the bend is a clean example of a failure D3M cannot see.
+**Key terms:** confidently-wrong extrapolation, seed-to-seed spread.
+
+### Paper checks
+
+`PAPER_CHECKS.md` gives the page number and a direct quote for every criticism in Sec. 2 and Sec. 6. All six are supported. Two need softer wording:
+- **The hyperparameter sweep** (App. B.5) maximised "deterioration monitoring TPR". The paper does not say whether the sweep used the same samples as the reported results, so "tuned on the test data" is too strong.
+- **The optimisation oracle** is stated in Sec. 2.5 and Algorithms 1–2, not in App. A's assumptions.
+
+Two new points came up while checking:
+- The paper writes the alarm rule as ≥ in Sec. 2.2 and Fig. 1, but as > in Algorithm 2.
+- The public `experiments/run.py` calls the test with its default quantile level 0.95 (α = 0.05), while Sec. 3.1 says α = 0.10.

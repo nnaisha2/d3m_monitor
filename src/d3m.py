@@ -27,8 +27,11 @@ Phi depends on m (a max over averages of m terms), so we keep one Phi per m.
 Two engines compute the SAME random variable phi:
 
 * engine="literal": steps 1-6 exactly as written (K x m x C Gaussian draws).
-  Slow on a laptop (minutes per calibration for K = 5000), used as reference.
-* engine="exact" (default): uses one observation.  Because every logit draw
+  About 0.4 ms x m per batch for K = 5000 on a 2-core laptop, so one
+  calibration (T = 1000) takes 4 s (m = 10) to 3.5 min (m = 500).  The notebook
+  uses this engine; its Phi is precomputed by precompute_phi.py and stored in
+  results/phi_literal/ (see src/phi_store.py).
+* engine="exact" (default here, used by run_spike.py): uses one observation.  Because every logit draw
   and every sampled label is independent, the indicator 1[yhat_i^(k) != ybar_i]
   is a coin flip with probability
         p_i = E_z[ 1 - softmax(z / tau)_{ybar_i} ]       (disagreement prob.)
@@ -47,39 +50,69 @@ rounds processed at once).
 import numpy as np
 import torch
 
-# Upper bound on B*K*m*C elements per tensor operation (~160 MB in float32).
-_MAX_ELEMS = 40_000_000
+# Upper bound on B*K*m*C elements per tensor operation (~80 MB in float32).
+_MAX_ELEMS = 20_000_000
 # Monte Carlo draws used to estimate each point's disagreement probability p_i.
 P_DRAWS = 2000
 
 
-def sample_labels(probs, gen):
-    """Draw one label per row of `probs` (shape [..., C]) by inverse-CDF sampling.
+def softmax_classes_first(z):
+    """Softmax over the FIRST dimension (the classes), written out by hand:
+    p_c = exp(z_c - max_c z) / sum_c' exp(z_c' - max_c z).   Works in place on z.
+    (Classes-first memory layout: about 1.5x faster than torch.softmax over a
+    last dimension of size 2, same result.)"""
+    z.sub_(z.max(0, keepdim=True).values).exp_()
+    return z.div_(z.sum(0, keepdim=True))
 
-    u ~ Uniform(0,1); the label is the number of cumulative probabilities below u.
-    Same distribution as torch.distributions.Categorical, but explicit.
+
+def sample_labels(probs, gen):
+    """Draw one label per position of `probs` (shape [C, ...], classes FIRST)
+    by inverse-CDF sampling: u ~ Uniform(0,1); the label is the number of
+    cumulative probabilities below u.  Same distribution as
+    torch.distributions.Categorical, but explicit.
     """
-    u = torch.rand(probs.shape[:-1] + (1,), generator=gen)
-    cdf = probs.cumsum(-1)
-    return (u > cdf).sum(-1).clamp(max=probs.shape[-1] - 1)
+    u = torch.rand(probs.shape[1:], generator=gen)
+    cdf = probs.cumsum(0)
+    return (u > cdf).sum(0).clamp(max=probs.shape[0] - 1)
 
 
 def disagreement_rates(mu, var, K, temperature, gen, sample=True):
-    """Steps 1-5. mu, var: [B, m, C]. Returns DisRate(k): tensor [B, K].
+    """Steps 1-5, literally. mu, var: [B, m, C]. Returns DisRate(k): tensor [B, K].
 
     sample=False is an ablation: use argmax of the sampled logits instead of
     sampling a label (the paper's App. C.5 says this collapses with VBLL).
     """
-    ybar = mu.argmax(-1).unsqueeze(1)                          # [B, 1, m]
-    eps = torch.randn((mu.shape[0], K) + mu.shape[1:], generator=gen)
-    z = mu.unsqueeze(1) + var.sqrt().unsqueeze(1) * eps        # [B, K, m, C]
+    mu_cf = mu.permute(2, 0, 1).unsqueeze(2)                   # [C, B, 1, m]
+    sd_cf = var.sqrt().permute(2, 0, 1).unsqueeze(2)
+    ybar = mu_cf.argmax(0)                                     # step 1: [B, 1, m]
+    C, B, _, m = mu_cf.shape
+    z = torch.randn((C, B, K, m), generator=gen)               # step 2: z = mu + sd * eps
+    z.mul_(sd_cf).add_(mu_cf)
     if sample:
-        yhat = sample_labels(torch.softmax(z / temperature, dim=-1), gen)
+        z.div_(temperature)                                    # step 3: z / tau, softmax
+        yhat = sample_labels(softmax_classes_first(z), gen)    # step 4: sample a label
     else:
-        yhat = z.argmax(-1)                                    # [B, K, m]
-    # count disagreements as integers, divide in float64 so that phi values are
-    # exactly j/m (the alarm rule phi >= threshold is sensitive to rounding)
-    return (yhat != ybar).sum(-1).double() / mu.shape[1]       # [B, K]
+        yhat = z.argmax(0)                                     # ablation: no label sampling
+    # step 5: count disagreements as integers, divide in float64 so that phi
+    # values are exactly j/m (the alarm rule phi >= threshold is sensitive to rounding)
+    return (yhat != ybar).sum(-1).double() / m                 # [B, K]
+
+
+def point_disagreement_literal(mu, var, n_draws, temperature, gen):
+    """Per-point disagreement probability p_i estimated LITERALLY: draw n_draws
+    logit vectors, temperature softmax, sample a label, and count how often it
+    differs from ybar_i.  mu, var: [n, C] -> np.ndarray [n].
+    Used for the background map in the notebook (no quadrature involved)."""
+    out = []
+    chunk = max(1, _MAX_ELEMS // (n_draws * mu.shape[-1]))
+    for s in range(0, len(mu), chunk):
+        # treat the chunk as ONE batch of m points and keep the per-point counts
+        m_, v_ = mu[s:s + chunk], var[s:s + chunk]
+        mu_cf, sd_cf = m_.T.unsqueeze(1), v_.sqrt().T.unsqueeze(1)   # [C, 1, n]
+        z = torch.randn((m_.shape[1], n_draws, len(m_)), generator=gen).mul_(sd_cf).add_(mu_cf)
+        yhat = sample_labels(softmax_classes_first(z.div_(temperature)), gen)   # [D, n]
+        out.append((yhat != mu_cf.argmax(0)).double().mean(0))
+    return torch.cat(out).numpy()
 
 
 def disagreement_prob(mu, var, n_draws, temperature, gen, sample=True):
@@ -243,7 +276,7 @@ class D3M:
     def threshold(self, m, alpha):
         return float(np.quantile(self.Phi[m], 1.0 - alpha))
 
-    def p_value(self, phi, m):
+    def p_value(self, phi, m, rng=None):
         """Randomised p-value of phi~ against Phi[m] (our proposed fix, NOT the paper).
 
         phi only takes values j/m, so many calibration rounds share the exact
@@ -252,12 +285,14 @@ class D3M:
             p = (#{Phi > phi} + U * (#{Phi == phi} + 1)) / (T + 1),  U ~ U(0,1),
         gives P(p <= alpha) = alpha when phi~ is exchangeable with Phi.
         Alarm if p <= alpha.  Works on a scalar or an array of phi values.
+        rng: optional np.random.Generator for U (the notebook passes one seeded
+        by the batch seed, so the same batch always gives the same decision).
         """
         Phi = self.Phi[m]
         phi = np.asarray(phi, dtype=float)
         gt = (Phi[None, :] > phi.reshape(-1, 1)).sum(1)
         eq = (Phi[None, :] == phi.reshape(-1, 1)).sum(1)
-        u = self.rng.random(len(gt))
+        u = (rng or self.rng).random(len(gt))
         return ((gt + u * (eq + 1)) / (len(Phi) + 1)).reshape(phi.shape)
 
     def test(self, X, alpha):

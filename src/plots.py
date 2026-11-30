@@ -6,6 +6,8 @@
 Every figure with several series has a legend, and the series also differ by
 marker shape, so they can be told apart without colour.
 """
+import time
+
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
@@ -57,13 +59,16 @@ def _grid(lim=(-6, 6.5, -4, 5), n=160):
     return G1, G2, np.c_[G1.ravel(), G2.ravel()]
 
 
-def disagreement_map(ax, model, temperature=1.0, lim=(-6, 6.5, -4, 5)):
+def disagreement_map(ax, model, temperature=1.0, lim=(-6, 6.5, -4, 5), p_grid=None):
     """Background: probability that one D3M draw disagrees with the deployed
-    model at x (p(x)); plus the true and the model's decision boundaries."""
+    model at x (p(x)); plus the true and the model's decision boundaries.
+    p_grid: precomputed p(x) on _grid(lim) (the notebook passes a literal
+    Monte Carlo estimate); default: Gauss-Hermite quadrature (exact engine)."""
     from .d3m import disagreement_prob
     G1, G2, P = _grid(lim)
     mu, var = model.logit_dist(P)
-    p = disagreement_prob(mu, var, 0, temperature, None, True).reshape(G1.shape)
+    p = (disagreement_prob(mu, var, 0, temperature, None, True) if p_grid is None
+         else np.asarray(p_grid)).reshape(G1.shape)
     im = ax.pcolormesh(G1, G2, p, cmap=BLUES, vmin=0, vmax=0.5, shading="auto", rasterized=True)
     gap = (mu[:, 1] - mu[:, 0]).numpy().reshape(G1.shape)
     ax.contour(G1, G2, gap, levels=[0], colors=INK2, linewidths=1.5, linestyles="--")
@@ -80,22 +85,33 @@ def _boundary_legend(ax):
 
 
 # ------------------------------------------------------------ Panel A
-def panel_a(setup, mon, kind, s, m, alpha, seed=0, temperature=None):
-    """The live-demo figure: data + boundaries + query batch | Phi histogram."""
+def panel_a(setup, mon, kind, s, m, alpha, seed=0, temperature=None, rule="official",
+            p_grid=None, title=None):
+    """The live-demo figure: data + boundaries + query batch | Phi histogram.
+
+    rule: "official"  -> alarm if phi~ >= threshold (the paper / official code)
+          "tiebreak"  -> alarm if the randomised p-value <= alpha (our fix); the
+                         random number U is seeded by `seed`, so the same batch
+                         always gives the same decision.
+    """
     from . import baselines
     from .experiments import population_accuracy, HARM_DROP
     rng = np.random.default_rng(seed)
     X, y = data.sample_query(m, kind, s, rng)
     if m not in mon.Phi:
         mon.calibrate(setup.X_val, m)
-    phi, thr, alarm = mon.test(X, alpha)
+    t0 = time.perf_counter()
+    phi, thr, alarm_official = mon.test(X, alpha)
+    score_secs = time.perf_counter() - t0
+    p_value = float(mon.p_value(phi, m, rng=np.random.default_rng(10_000 + seed)))
+    alarm = alarm_official if rule == "official" else p_value <= alpha
     P = setup.model.predict_proba(X)
     ks = baselines.ks_features(setup.X_val, X, alpha)[1]
     bb = baselines.bbsd(setup.P_val, P, alpha)[1]
     acc = population_accuracy(setup, kind, s)
 
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 4.4), gridspec_kw={"width_ratios": [1.25, 1]})
-    im = disagreement_map(a1, setup.model, temperature or mon.temperature)
+    im = disagreement_map(a1, setup.model, temperature or mon.temperature, p_grid=p_grid)
     tr = setup.X_val[:300]
     a1.scatter(tr[:, 0], tr[:, 1], s=4, color=MUTED, alpha=0.6, lw=0, label="training-like data")
     wrong = P.argmax(1) != (data.true_prob(X) > 0.5)
@@ -107,7 +123,7 @@ def panel_a(setup, mon, kind, s, m, alpha, seed=0, temperature=None):
     a1.legend(loc="lower left", fontsize=7.5, ncol=2)
     cb = fig.colorbar(im, ax=a1, fraction=0.04, pad=0.02)
     cb.set_label("D3M disagreement prob. p(x)", color=INK2); cb.outline.set_visible(False)
-    a1.set_title(f"{KIND_LABEL[kind]}, strength s = {s:g}")
+    a1.set_title(title or f"{KIND_LABEL[kind]}, strength s = {s:g}")
 
     Phi = mon.Phi[m]
     bins = np.arange(Phi.min() - 0.5 / m, max(Phi.max(), phi) + 1.5 / m, 1.0 / m)
@@ -115,23 +131,26 @@ def panel_a(setup, mon, kind, s, m, alpha, seed=0, temperature=None):
             label=f"Phi: ID calibration ({len(Phi)} rounds)")
     a2.axvline(thr, color=INK, ls="--", lw=1.5, label=f"threshold = {1 - alpha:g}-quantile = {thr:.3f}")
     a2.axvline(phi, color=QUERY, lw=2.5, label=f"query phi~ = {phi:.3f}")
-    a2.set_xlabel(f"maximum disagreement rate phi  (m = {m}, K = {mon.K})")
+    a2.set_xlabel(f"maximum disagreement rate phi  (m = {m}, K = {mon.K}, tau = {mon.temperature:g}, "
+                  f"{mon.engine} engine)")
     a2.set_ylabel("count"); a2.legend(fontsize=7.5, loc="upper left")
     harmful = acc < setup.id_acc - HARM_DROP
     verdict = lambda b: "ALARM" if b else "quiet"
+    rule_txt = "official rule >=" if rule == "official" else "random tie-break"
     a2.set_title(f"true accuracy {acc:.3f} (ID {setup.id_acc:.3f}) -> {'HARMFUL' if harmful else 'not harmful'}\n"
-                 f"D3M: {verdict(alarm)}    KS: {verdict(ks)}    BBSD: {verdict(bb)}   (alpha = {alpha:g})")
+                 f"D3M ({rule_txt}): {verdict(alarm)}    KS: {verdict(ks)}    BBSD: {verdict(bb)}   (alpha = {alpha:g})")
     fig.tight_layout()
-    fig.info = dict(phi=phi, threshold=thr, d3m=alarm, ks=ks, bbsd=bb, acc=acc, id_acc=setup.id_acc,
-                    p_value_tiefix=float(mon.p_value(phi, m)),
+    fig.info = dict(phi=phi, threshold=thr, d3m=bool(alarm), d3m_official=bool(alarm_official),
+                    rule=rule, ks=bool(ks), bbsd=bool(bb), acc=acc, id_acc=setup.id_acc,
+                    p_value_tiefix=p_value, alpha=alpha, m=m, score_secs=score_secs,
                     batch_acc=float(np.mean(P.argmax(1) == y)))
     return fig
 
 
 # ------------------------------------------------------------ E1
-def fig_e1(setup, temperature=1.0):
+def fig_e1(setup, temperature=1.0, p_grid=None):
     fig, ax = plt.subplots(figsize=(7.5, 4.6))
-    im = disagreement_map(ax, setup.model, temperature)
+    im = disagreement_map(ax, setup.model, temperature, p_grid=p_grid)
     tr = setup.X_val[:400]
     ax.scatter(tr[:, 0], tr[:, 1], s=4, color=MUTED, alpha=0.7, lw=0)
     # label each shift (s = 1) next to where it moves the data

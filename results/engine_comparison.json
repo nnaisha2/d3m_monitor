@@ -1,0 +1,180 @@
+{
+ "R": 300,
+ "alpha": 0.1,
+ "main": {
+  "10": {
+   "literal": {
+    "mean": 0.7811000000000001,
+    "q0.5": 0.8,
+    "q0.9": 0.9,
+    "q0.95": 0.9
+   },
+   "exact": {
+    "mean": 0.7805000000000001,
+    "q0.5": 0.8,
+    "q0.9": 0.9,
+    "q0.95": 0.9
+   },
+   "cdf_gap_literal_vs_exact": 0.020000000000000018,
+   "cdf_gap_exact_vs_exact": 0.028000000000000025,
+   "fpr_official_literal": 0.12333333333333334,
+   "fpr_official_exact": 0.14,
+   "fpr_tiefix_literal": 0.09,
+   "fpr_tiefix_exact": 0.12666666666666668,
+   "literal_score_secs_per_batch": 0.006602720666366319
+  },
+  "25": {
+   "literal": {
+    "mean": 0.58256,
+    "q0.5": 0.6,
+    "q0.9": 0.64,
+    "q0.95": 0.64
+   },
+   "exact": {
+    "mean": 0.58364,
+    "q0.5": 0.6,
+    "q0.9": 0.64,
+    "q0.95": 0.64
+   },
+   "cdf_gap_literal_vs_exact": 0.028000000000000025,
+   "cdf_gap_exact_vs_exact": 0.015000000000000013,
+   "fpr_official_literal": 0.17666666666666667,
+   "fpr_official_exact": 0.16333333333333333,
+   "fpr_tiefix_literal": 0.12666666666666668,
+   "fpr_tiefix_exact": 0.06666666666666667,
+   "literal_score_secs_per_batch": 0.011358271334320307
+  },
+  "50": {
+   "literal": {
+    "mean": 0.48112,
+    "q0.5": 0.48,
+    "q0.9": 0.52,
+    "q0.95": 0.52
+   },
+   "exact": {
+    "mean": 0.48160000000000003,
+    "q0.5": 0.48,
+    "q0.9": 0.52,
+    "q0.95": 0.52
+   },
+   "cdf_gap_literal_vs_exact": 0.027000000000000024,
+   "cdf_gap_exact_vs_exact": 0.05499999999999999,
+   "fpr_official_literal": 0.2,
+   "fpr_official_exact": 0.18,
+   "fpr_tiefix_literal": 0.13333333333333333,
+   "fpr_tiefix_exact": 0.13333333333333333,
+   "literal_score_secs_per_batch": 0.0222593106670926
+  },
+  "100": {
+   "literal": {
+    "mean": 0.4120400000000001,
+    "q0.5": 0.41,
+    "q0.9": 0.44,
+    "q0.95": 0.44
+   },
+   "exact": {
+    "mean": 0.41227,
+    "q0.5": 0.41,
+    "q0.9": 0.44,
+    "q0.95": 0.44
+   },
+   "cdf_gap_literal_vs_exact": 0.016000000000000014,
+   "cdf_gap_exact_vs_exact": 0.022999999999999965,
+   "fpr_official_literal": 0.14666666666666667,
+   "fpr_official_exact": 0.15333333333333332,
+   "fpr_tiefix_literal": 0.14,
+   "fpr_tiefix_exact": 0.14,
+   "literal_score_secs_per_batch": 0.04507560099940747
+  },
+  "250": {
+   "literal": {
+    "mean": 0.35046,
+    "q0.5": 0.348,
+    "q0.9": 0.364,
+    "q0.95": 0.372
+   },
+   "exact": {
+    "mean": 0.35022,
+    "q0.5": 0.348,
+    "q0.9": 0.364,
+    "q0.95": 0.368
+   },
+   "cdf_gap_literal_vs_exact": 0.027000000000000024,
+   "cdf_gap_exact_vs_exact": 0.03600000000000003,
+   "fpr_official_literal": 0.24333333333333335,
+   "fpr_official_exact": 0.22,
+   "fpr_tiefix_literal": 0.17333333333333334,
+   "fpr_tiefix_exact": 0.19,
+   "literal_score_secs_per_batch": 0.11208326666771123
+  },
+  "500": {
+   "literal": {
+    "mean": 0.320226,
+    "q0.5": 0.32,
+    "q0.9": 0.33,
+    "q0.95": 0.334
+   },
+   "exact": {
+    "mean": 0.320202,
+    "q0.5": 0.32,
+    "q0.9": 0.33,
+    "q0.95": 0.334
+   },
+   "cdf_gap_literal_vs_exact": 0.02200000000000002,
+   "cdf_gap_exact_vs_exact": 0.026999999999999913,
+   "fpr_official_literal": 0.20333333333333334,
+   "fpr_official_exact": 0.23,
+   "fpr_tiefix_literal": 0.16333333333333333,
+   "fpr_tiefix_exact": 0.19,
+   "literal_score_secs_per_batch": 0.20347211900011947
+  }
+ },
+ "advanced": {
+  "K=10, tau=1": {
+   "literal": {
+    "mean": 0.31327999999999995,
+    "q0.5": 0.31,
+    "q0.9": 0.35,
+    "q0.95": 0.36
+   },
+   "exact": {
+    "mean": 0.31595999999999996,
+    "q0.5": 0.31,
+    "q0.9": 0.35,
+    "q0.95": 0.36
+   },
+   "cdf_gap_literal_vs_exact": 0.05799999999999994
+  },
+  "K=10, tau=10": {
+   "literal": {
+    "mean": 0.5436200000000001,
+    "q0.5": 0.54,
+    "q0.9": 0.58,
+    "q0.95": 0.6
+   },
+   "exact": {
+    "mean": 0.5454,
+    "q0.5": 0.54,
+    "q0.9": 0.58,
+    "q0.95": 0.6
+   },
+   "cdf_gap_literal_vs_exact": 0.05299999999999999
+  },
+  "K=5000, tau=10": {
+   "literal": {
+    "mean": 0.6508100000000001,
+    "q0.5": 0.65,
+    "q0.9": 0.67,
+    "q0.95": 0.68
+   },
+   "exact": {
+    "mean": 0.6511800000000001,
+    "q0.5": 0.65,
+    "q0.9": 0.67,
+    "q0.95": 0.68
+   },
+   "cdf_gap_literal_vs_exact": 0.03500000000000003
+  }
+ },
+ "secs": 128.4910492002964
+}

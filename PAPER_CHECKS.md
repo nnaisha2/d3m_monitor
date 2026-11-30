@@ -1,0 +1,47 @@
+# Paper checks: where each criticism comes from
+
+**Sources.**
+- Paper: the NeurIPS 2025 camera-ready PDF, `NeurIPS-2025-reliably-detecting-model-failures-in-deployment-without-labels-Paper-Conference.pdf` (45 pages). Page numbers below are the numbers printed at the bottom of each page; in this PDF they are the same as the PDF page numbers.
+- Code: [github.com/teivng/d3m](https://github.com/teivng/d3m), commit `a73eb2d` (3 Oct 2025). Line numbers refer to that commit.
+
+Quotes are copied word for word. Symbols that the PDF typesets as mathematics are written in plain text (φ̃, Φ, α, Hp).
+
+## Summary table
+
+| # | Claim (as in FEASIBILITY_REPORT.md) | Location | Quote (one sentence at most) | Verdict | Safe wording for the slides |
+|---|---|---|---|---|---|
+| 1a | Seeded runs were repeated until 10 runs with ID FPR < 0.10 were found. | App. B.5, "Only reporting TPRs of runs achieving low FPR", p. 38 | "Therefore, for all experiments we run seeded runs until 10 runs recording ID FPR below 0.10 are found, and their TPR statistics are computed, as certain runs do not achieve the ID FPR tolerance desired." | **supported** | "Only seeds whose ID false positive rate was below 0.10 were kept: runs were repeated until 10 such seeds were found (App. B.5)." |
+| 1b | Hyperparameters were tuned using the deteriorating test data. | App. B.5, first paragraph, p. 37 (see also Sec. 3.1, p. 7) | "In each experiment, for each test sample size m, we run a hyperparameter sweep in order to identify hyperparameters that (1) achieves the most consistent low FPR when tested in-distribution, and (2) achieves the highest deterioration monitoring TPR." | **partly** | "Hyperparameters were selected per dataset and batch size to maximise the detection rate on the deteriorating shift (App. B.5)." The paper does not say whether the sweep used the *same* deployment samples as the reported results, so do not say "the test set". |
+| 2 | VBLL samples have lower training accuracy than validation accuracy, so they are not in the set Hp the theory assumes. | App. C.4, Table 11 and text, p. 43 (summary p. 44) | "Since we have significant drops on these above datasets in Table 11, we conclude that the sampled decision boundaries of D3M most likely lie beyond the desired set Hp." | **supported** (with a nuance) | "The authors' own check (App. C.4, Table 11): the sample that reaches the maximum disagreement is 11–15 % less accurate on the training data than the model is on validation data, so it most likely lies outside the set of good models the theory assumes." Nuance: it is measured for the *maximum-disagreement* sample, on UCI and CIFAR only (Camelyon17 is "—"). |
+| 3 | The paper is inconsistent about the effect of temperature τ (Sec. 3.1 vs App. C.3 / Fig. 7). | Sec. 3.1 "Evaluations", p. 7 vs App. C.3, p. 41 and Fig. 7 caption, p. 42 | Sec. 3.1: "This is due to the temperature τ: increasing τ can cause D3M to overfit its reference disagreement distribution Φ to the held-out validation set, allowing perfect TPR but also maximal FPR." App. C.3: "For instance, on CIFAR-10/10.1, raising the temperature from 2 to 10 causes TPR to collapse from nearly perfect detection to just 0.34, despite higher disagreement values overall." | **supported** | "Two parts of the paper describe τ differently: Sec. 3.1 says a high τ gives perfect TPR and maximal FPR, while App. C.3 and Fig. 7 say the TPR collapses (Fig. 7: while the ID FPR stays roughly the same). My experiment agrees with App. C.3." |
+| 4a | The theory assumes binary classification and covariate shift only. | App. A.1, p. 23; Lemma A.1, p. 24 | "As a proof of concept, we provide sample complexity analyses for the binary classification, where deteriorating shifts are shifts in the covariate distribution of data." | **supported** | "The guarantees are proven for binary classification under covariate shift (App. A.1)." |
+| 4b | The theory assumes deterministic labels; noisy labels are future work. | Sec. 5 "Conclusion and Limitations", p. 10 | "Second, our provided theory only provides provable guarantees when labels are assigned by a ground-truth function." (next sentence: "Future work could leverage stronger analytical tools … to derive tighter bounds when labels are noisy, …") | **supported** | "The theory assumes each input has one fixed true label; noisy labels are listed as future work (Sec. 5)." |
+| 4c | The theory assumes an optimisation oracle. | Sec. 2.5, p. 6 (also Algorithms 1–2 in App. A.3, p. 25, and App. C.4, p. 44) | "However, this idealized version requires an oracle that can exactly solve the optimization problem of finding the hypothesis in Hp (well-performing models on the training distribution, Appendix A) that maximally disagrees with the base model." | **supported** (location: Sec. 2.5, not App. A) | "The guarantees are for 'Idealized D3M', which needs an oracle that finds the most-disagreeing good model exactly; practical D3M replaces this search with posterior sampling (Sec. 2.5)." |
+| 5 | The official code alarms with `>=` against the quantile, with default level 0.95. | `d3m/monitors/monitor.py`, lines 104 and 126 | line 104: `def d3m_test(self, dataset:Dataset, data_sample_size:int=1000, alpha=0.95, replace=True, *args, **kwargs) -> Tuple[float, bool]:` · line 126: `return max_dis_rate, max_dis_rate >= np.quantile(self.Phi, alpha) if self.Phi != [] else 0` | **supported** | "In the official code the alarm is `φ̃ >= quantile(Φ, 0.95)` (monitor.py, l. 104 and 126). The paper's own Sec. 2.2 also writes ≥." |
+| 6 | Without label sampling ("double sampling"), VBLL disagreement collapses to about 5 %. | App. C.5, p. 44 | "Without (double) sampling once again from the categorical distribution generated by the sampled logits, the maximum disagreement rates achieved across 10000 runs hover around 5% for both ID and deteriorating OOD samples, making them nearly indistinguishable by D3M." | **supported** | "Without sampling labels, VBLL's maximum disagreement 'hovers around 5 %' for both ID and deteriorating data (App. C.5)." |
+
+## Extra findings while checking (useful for the Q&A)
+
+| # | Finding | Location | Quote | Use on slides |
+|---|---|---|---|---|
+| E1 | The paper writes the alarm rule two ways. | Sec. 2.2 "(Deploy)", p. 5; Fig. 1 caption, p. 4; Algorithm 2 line 3, p. 25 | Sec. 2.2: "D3M outputs 1 if φ̃ ≥ Quantile1−α(Φ) else 0 for a desired significance level α." Algorithm 2: "return err(h; Dm) > (1 − α) quantile of Φ" | "The paper uses ≥ in Sec. 2.2 and Fig. 1, but > in Algorithm 2. With ties the two give different false-alarm rates." |
+| E2 | The paper claims exact false-alarm control. | Sec. 2.2, p. 5 | "In this case, we expect that φ̃ > Quantile1−α(Φ) with probability α, thus having immediate control over the false positive rate (FPR) of D3M." | "This holds for continuous scores. φ only takes values j/m, so with ≥ the false-alarm rate is above α: 0.15–0.23 at α = 0.1 in my runs." |
+| E3 | The public experiment script uses α = 0.05, the paper says α = 0.10. | `experiments/run.py`, lines 149–154 (call without `alpha`) and `monitor.py` line 104 (default 0.95); paper Sec. 3.1, p. 7 | run.py passes only `n_repeats`, `dataset`, `n_post_samples`, `data_sample_size` and `temperature` to `monitor.repeat_tests(...)`. Paper: "For all experiments, the significance level α is fixed to 0.10." | Say it softly: "The public run script calls the test with its default quantile level 0.95 (α = 0.05), while the paper reports α = 0.10. I could not check which setting produced the paper's tables." |
+| E4 | The paper says pseudo-labels use 2K draws; the code uses the mean logits. | Sec. 2.4, p. 5; `d3m/monitors/bayesian_monitor.py`, lines 145 and 152 | Paper: "For each posterior, we draw 2K samples, K for our Monte-Carlo estimation of the mean model and K for maximum disagreement computations." Code: `y_hat = torch.argmax(ll_dist.loc, 1)` | "The code takes the argmax of the mean logits; for two classes this is the same as the Monte Carlo version." |
+
+## What needs softer wording in FEASIBILITY_REPORT.md
+
+1. **Sec. 2, item 9 ("high TPR on the deteriorating test data").** Better: "selected to maximise the TPR on the deteriorating shift". The paper does not say which samples the sweep used.
+2. **Sec. 2, item 10 ("an exact optimisation oracle over Hp", listed under App. A).** The oracle is stated in Sec. 2.5 (p. 6) and built into Algorithms 1–2 (App. A.3). Cite Sec. 2.5.
+3. **Sec. 2, item 1 ("the sampled 'models' have 11–15 % lower training accuracy").** Precisely, it is the *maximum-disagreement* sample, measured on UCI and CIFAR-10/10.1.
+
+Everything else in the six claims is supported as written.
+
+## How to check these yourself (about 10 minutes)
+
+1. Open the PDF and jump to pp. 5, 7, 10, 23, 37–38, 41–44. Each quote above is a full sentence, so Ctrl+F on its first five words finds it.
+2. Open `https://github.com/teivng/d3m/blob/a73eb2d/d3m/monitors/monitor.py#L104-L126` and `https://github.com/teivng/d3m/blob/a73eb2d/experiments/run.py#L149-L154`.
+3. Things I could **not** check: whether the sweep in App. B.5 used the same deployment samples as the reported TPRs, and which α setting produced the paper's tables (E3).
+
+**Summary.** All six criticisms have a direct source. Two need careful wording: the hyperparameter sweep (1b: the paper says "highest TPR", not "on the test set"), and the oracle, which is in Sec. 2.5, not App. A.
+**Key terms:** seed selection, Hp (the set of good models), temperature τ, double sampling.
