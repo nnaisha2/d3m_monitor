@@ -17,3 +17,10 @@ results/checkpoints/
 *.ckpt
 *.npz
 data/
+
+# private notes
+FEASIBILITY_REPORT.md
+PAPER_CHECKS.md
+TALK_CHEATSHEET.md
+*.log
+precompute_log.txt

@@ -1,8 +1,12 @@
-"""Numbers for the six "predict, then run" questions, computed on the LIVE setup
-(model seed 0, literal engine, stored Phi) so the cheat sheet matches what the
-notebook shows.  R = 200 query batches per condition.
+"""Alarm rates over many batches for the settings shown in the live demo.
 
-    python cheatsheet_numbers.py      # ~3 min; writes results/cheatsheet_numbers.json
+One click in the notebook or app tests a single batch, which can be lucky.
+This script repeats each demo setting on R = 200 batches and saves every
+detector's alarm rate.  It uses the same setup as the demo (model seed 0,
+literal engine, stored Phi), so the rates match what the screen shows.
+app.py and demo.ipynb read the saved file.  Re-run it after retraining.
+
+    python presenter_rates.py      # ~3 min; writes results/presenter_rates.json
 """
 import json
 import os
@@ -53,7 +57,7 @@ def main():
                         rates("harmful_extrapolation", 0.75), rates("harmless_luck", 0.75),
                         rates("harmful_boundary", 0.5, tau=10.0)]
     out["secs"] = time.perf_counter() - t_all
-    with open(os.path.join(HERE, "results", "cheatsheet_numbers.json"), "w") as f:
+    with open(os.path.join(HERE, "results", "presenter_rates.json"), "w") as f:
         json.dump(out, f, indent=1)
     print(f"total {out['secs']:.0f} s")
 

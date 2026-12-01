@@ -1,0 +1,10 @@
+[browser]
+gatherUsageStats = false
+
+# Page colours for the presenter page (app.py): one fixed light theme.
+[theme]
+base = "light"
+backgroundColor = "#fff5eb"            # page background
+secondaryBackgroundColor = "#f8e6d3"   # sidebar and widget backgrounds, a shade darker
+textColor = "#0b0b0b"
+borderColor = "#e8d3bd"

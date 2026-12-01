@@ -1,4 +1,4 @@
-"""Print the Markdown tables used in FEASIBILITY_REPORT.md from results/spike_results.json.
+"""Print the Markdown results tables from results/spike_results.json.
 
     python summarize_results.py > results/tables.md
 

@@ -48,6 +48,14 @@ jupyter lab demo.ipynb
 
 Run all cells. The precomputed Φ files are already in the repository; the trained model is not, so the first start-up trains it (about a minute). If the notebook prints `stored literal Phi matches this model: False` (another machine can train a slightly different model), run `python precompute_phi.py --force` once (about 15 min) and restart it.
 
+### Presenter page
+
+`app.py` is a small web page with just the notebook's main view: harmful vs harmless shifts, one-click presenter steps, a verdict card per detector (marked as a right or wrong call), every parameter explained, and a table of useful setting combinations. It uses the same model and stored Φ as the notebook, so both show the same results.
+
+```bash
+python -m streamlit run app.py      # opens http://localhost:8501; stop with Ctrl + C
+```
+
 ## Reproducing the full study
 
 Run from the repository root with the venv active. Times are rough, measured on a 2-core laptop CPU.
@@ -59,8 +67,9 @@ Run from the repository root with the venv active. Times are rough, measured on 
 | Quick smoke run (2 seeds; overwrites `results/`) | `python run_spike.py --quick` | ~4 min |
 | Precompute Φ for the notebook | `python precompute_phi.py` | ~15 min |
 | Literal vs exact engine check | `python compare_engines.py` | ~2 min |
+| Alarm rates over 200 batches for the demo settings (read by the notebook and `app.py`) | `python presenter_rates.py` | ~3 min |
 
-`run_spike.py` writes all numbers to `results/spike_results.json`, the figures to `results/figures/`, and the trained model to `results/checkpoints/` (git-ignored). After retraining, run `python precompute_phi.py --force`, because the stored Φ only matches the model it was computed with. Φ is stored in `results/phi_literal/` for the settings the notebook offers; if you pick one that is missing, the notebook prints the command to compute it.
+`run_spike.py` writes all numbers to `results/spike_results.json`, the figures to `results/figures/`, and the trained model to `results/checkpoints/` (git-ignored). After retraining, run `python precompute_phi.py --force` and then `python presenter_rates.py`, because the stored Φ only matches the model it was computed with. Φ is stored in `results/phi_literal/` for the settings the notebook offers; if you pick one that is missing, the notebook prints the command to compute it.
 
 ## What is computed by hand and what comes from a library
 

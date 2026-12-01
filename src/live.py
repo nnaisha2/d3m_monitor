@@ -36,7 +36,7 @@ SHORT = {"none": "no change", "harmful_boundary": "harmful: more borderline case
 RULES = [("official (≥)", "official"), ("random tie-break (fix)", "tiebreak")]
 MAP_DRAWS = 1000      # label draws per grid point for the background map
 
-# Presenter sequence (FEASIBILITY_REPORT.md, sec. 5).  Every preset sets ALL controls.
+# Presenter sequence.  Every preset sets ALL controls.
 BASE = dict(kind="harmful_boundary", s=0.5, m=100, alpha=0.1, rule="official",
             K=5000, tau=1.0, batch_seed=0, exact=False)
 PRESETS = [
