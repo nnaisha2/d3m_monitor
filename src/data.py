@@ -17,7 +17,7 @@ The dataset:
   NOISE_W sets how wide this uncertain band is.
   Without this band the model is confident everywhere and D3M sees nothing
 * Because we know the rule, we can compute the model's true accuracy on any
-  batch exactly (expected_acok can u recuracy).
+  batch exactly (expected_accuracy).
 
 Shifts: ways the data can change after deployment.  Only the dots move; the
 true line stays where it is.  s goes from 0 (no change) to 1 (full change).
