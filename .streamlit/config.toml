@@ -1,10 +1,15 @@
 [browser]
 gatherUsageStats = false
 
-# Page colours for the presenter page (app.py): one fixed light theme.
+# Page colours for the presenter page (app.py): one fixed light theme,
+# cream background plus two accents (blue, orange).
 [theme]
 base = "light"
 backgroundColor = "#fff5eb"            # page background
 secondaryBackgroundColor = "#f8e6d3"   # sidebar and widget backgrounds, a shade darker
 textColor = "#0b0b0b"
 borderColor = "#e8d3bd"
+primaryColor = "#256abf"               # buttons and slider: blue
+blueColor = "#256abf"                  # right call
+orangeColor = "#c4501f"                # ALARM and wrong call
+paddingTop = "1rem"                    # less empty space above the title, so all fits on one screen

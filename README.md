@@ -50,7 +50,17 @@ Run all cells. The precomputed Φ files are already in the repository; the train
 
 ### Presenter page
 
-`app.py` is a small web page with just the notebook's main view: harmful vs harmless shifts, one-click presenter steps, a verdict card per detector (marked as a right or wrong call), every parameter explained, and a table of useful setting combinations. It uses the same model and stored Φ as the notebook, so both show the same results.
+`app.py` is a simpler version of the notebook's main view, made for a talk. It shows 3 cases, one button each:
+
+1. **Borderline (harmful)**: more borderline cases; accuracy drops and all three detectors alarm.
+2. **Easier (harmless)**: clearer cases; accuracy rises, KS and BBSD alarm, D3M stays quiet.
+3. **Bend (harmful)**: data moves where the model is confidently wrong; KS alarms, D3M stays quiet.
+
+Under the buttons is a shift strength slider s (0 to 1). Four cards show the truth and each detector's verdict (ALARM or quiet, ✓ or ✗ for a right or wrong call), and one figure shows the batch on the map and D3M's score against its threshold. A collapsed box gives the alarm rates over 200 batches.
+
+Everything else is in the collapsed **Advanced (for Q&A)** box in the sidebar: the other shifts (no change, lucky bend, inside the training region), batch size m, level α, tie rule, K, temperature τ (with a τ = 10 shortcut), batch seed and the exact engine.
+
+The page uses the same model, stored Φ and code as the notebook, so both give the same numbers for the same settings; only the drawing is simpler (`presenter_plots.py`). `python presenter_plots.py` regenerates the setup figure `results/figures/e1_disagreement_map.png` with the 3 talk shifts labelled.
 
 ```bash
 python -m streamlit run app.py      # opens http://localhost:8501; stop with Ctrl + C
